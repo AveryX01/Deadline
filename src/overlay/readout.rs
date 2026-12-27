@@ -6,6 +6,7 @@ use crate::ui::format::group_digits;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum Readout {
+    Seconds,
     Hours,
     Heartbeats,
     Days,
@@ -13,12 +14,14 @@ pub enum Readout {
     Birthdays,
     WakingHours,
     FreeHours,
-    Seconds,
 }
 
 use Readout::*;
 
-pub const ALL: [Readout; 8] = [Hours, Heartbeats, Days, Weekends, Birthdays, WakingHours, FreeHours, Seconds];
+pub const ALL: [Readout; 8] = [Seconds, Hours, Heartbeats, Days, Weekends, Birthdays, WakingHours, FreeHours];
+
+/// Shown until the user picks their own.
+pub const DEFAULT: Readout = Seconds;
 
 const HOURS_PER_YEAR: f64 = 365.25 * 24.0;
 

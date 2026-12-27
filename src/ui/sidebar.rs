@@ -6,9 +6,10 @@ use eframe::egui::{
 };
 
 use super::sections::SECTIONS;
-use super::theme::{ACCENT, ERROR, MUTED, SIDEBAR, SOFT, TEXT, regular, semibold};
+use super::theme::{ACCENT, ERROR, LINK, MUTED, SIDEBAR, SOFT, TEXT, regular, semibold};
 use super::widgets::{note, quiet_button, secondary_button};
 use crate::data::live::Status;
+use crate::update;
 
 const WIDTH: f32 = 216.0;
 const ROW: f32 = 38.0;
@@ -19,6 +20,7 @@ pub struct State<'a> {
     pub live_data: bool,
     pub status: Status,
     pub error: Option<&'a str>,
+    pub new_version: Option<&'a str>,
 }
 
 pub enum Action {
@@ -41,7 +43,16 @@ pub fn show(ui: &mut Ui, state: &State) -> Option<Action> {
         ui.horizontal(|ui| {
             ui.add_space(24.0);
             ui.label(RichText::new("Deadline").font(semibold(20.0)));
+            let version = RichText::new(update::current()).font(regular(13.0)).color(MUTED);
+            ui.hyperlink_to(version, update::RELEASES).on_hover_text("See all versions on GitHub");
         });
+        if let Some(tag) = state.new_version {
+            ui.horizontal(|ui| {
+                ui.add_space(24.0);
+                let link = RichText::new(format!("{tag} is out, get it here")).font(regular(14.0)).color(LINK).underline();
+                ui.hyperlink_to(link, update::page(tag));
+            });
+        }
         ui.add_space(24.0);
         if let Some(section) = nav(ui, state.active) {
             action = Some(Action::Jump(section));

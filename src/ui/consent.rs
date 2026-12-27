@@ -16,7 +16,7 @@ pub fn show(ui: &mut Ui) -> Option<bool> {
             ui.label(
                 RichText::new(
                     "Deadline can fetch the newest world and Canadian figures from the WHO and World Bank each time \
-                     it opens. Without it, you'll see the figures it came with.",
+                     it opens, and ask GitHub if there's a newer version. Without it, you'll see the figures it came with.",
                 )
                 .font(regular(17.0))
                 .color(SOFT),

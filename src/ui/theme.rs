@@ -22,6 +22,7 @@ pub const ACCENT: Color32 = Color32::from_gray(235);
 pub const TEXT: Color32 = Color32::from_gray(238);
 pub const SOFT: Color32 = Color32::from_gray(190);
 pub const MUTED: Color32 = Color32::from_gray(145);
+pub const LINK: Color32 = Color32::from_rgb(100, 170, 255);
 pub const HEART: Color32 = Color32::from_rgb(240, 52, 72);
 pub const ERROR: Color32 = Color32::from_rgb(255, 120, 120);
 

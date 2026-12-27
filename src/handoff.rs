@@ -8,6 +8,8 @@ use std::process::{Child, Command, Stdio};
 use eframe::egui::{Context, Pos2, Vec2, ViewportBuilder, pos2, vec2};
 
 pub const OVERLAY: &str = "--overlay";
+/// Tells the new copy that this one is making way for it.
+pub const SWAP: &str = "--swap";
 const PLACE: &str = "--place=";
 
 /// Keeps a debug build's console from staying open after the swap.
@@ -61,6 +63,7 @@ impl Place {
 /// Starts the pill, or the main window if `overlay` is false.
 pub fn start(overlay: bool, place: Option<Place>) -> io::Result<Child> {
     Command::new(std::env::current_exe()?)
+        .arg(SWAP)
         .args(overlay.then_some(OVERLAY))
         .args(place.map(Place::to_arg))
         .creation_flags(DETACHED_PROCESS)

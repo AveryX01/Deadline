@@ -38,7 +38,7 @@ impl Settings {
             }),
             overlay: Some(readout::parse(get(OVERLAY).unwrap_or_default()))
                 .filter(|list| !list.is_empty())
-                .unwrap_or_else(|| vec![Readout::Hours]),
+                .unwrap_or_else(|| vec![readout::DEFAULT]),
             path,
         }
     }
@@ -93,7 +93,7 @@ mod tests {
         settings.set_dob(dob).unwrap();
         settings.set_live_data(true).unwrap();
         settings.set_live_data(false).unwrap();
-        assert_eq!(settings.overlay, [Readout::Hours]);
+        assert_eq!(settings.overlay, [readout::DEFAULT]);
         settings.set_overlay(vec![Readout::Heartbeats, Readout::FreeHours]).unwrap();
         let again = Settings::load_from(path.clone());
         assert_eq!((again.dob, again.live_data), (Some(dob), Some(false)));

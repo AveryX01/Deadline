@@ -11,6 +11,9 @@ const MONTHS: [&str; 12] = [
     "December",
 ];
 
+/// Change the message in `parse` along with this.
+const EARLIEST_YEAR: i32 = 1950;
+
 /// The date being typed in.
 #[derive(Default)]
 pub struct Form {
@@ -37,8 +40,10 @@ impl Form {
         let date = NaiveDate::from_ymd_opt(year, month as u32 + 1, day).ok_or("That date doesn't exist.")?;
         if date > today {
             Err("That date is in the future.")
-        } else if year < today.year() - 125 {
+        } else if year < 100 {
             Err("Enter the full year, like 1999.")
+        } else if year < EARLIEST_YEAR {
+            Err("The earliest year is 1950.")
         } else {
             Ok(date)
         }
@@ -131,6 +136,8 @@ mod tests {
         assert!(form("2001", 1, "28").parse(today).is_ok());
         assert!(form("2001", 1, "29").parse(today).is_err());
         assert!(form("2027", 0, "1").parse(today).is_err());
+        assert!(form("1950", 0, "1").parse(today).is_ok());
+        assert!(form("1949", 11, "31").parse(today).is_err());
         assert!(form("99", 0, "1").parse(today).is_err());
         assert!(form("abc", 0, "1").parse(today).is_err());
     }

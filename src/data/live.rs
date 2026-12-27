@@ -2,8 +2,6 @@
 //! agreed. The requests are the same for everyone: nothing personal is sent.
 //! Anything that fails or looks wrong keeps its built-in figure.
 
-use std::path::PathBuf;
-use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use serde_json::Value;
@@ -11,6 +9,7 @@ use serde_json::Value;
 use super::population::Population;
 use super::survival::{SURVIVAL_AGES, Survival};
 use super::{Rates, WorldData};
+use crate::curl;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Status {
@@ -110,27 +109,9 @@ fn apply(update: Update, data: &mut WorldData) -> bool {
     true
 }
 
-/// Uses the curl that ships with Windows 10/11, so no HTTP library is needed.
 fn get(url: &str) -> Option<Value> {
-    let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_default()).join("System32/curl.exe");
-    let mut curl = Command::new(if system.is_file() { system } else { "curl".into() });
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        curl.creation_flags(CREATE_NO_WINDOW);
-    }
-    let out = curl
-        .args(["--silent", "--fail", "--globoff", "--proto", "=https", "--max-time", "40", "--max-filesize", "5000000"])
-        .args(["--user-agent", "Deadline", url])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    serde_json::from_slice(&out.stdout).ok()
+    let json = curl::get(&["--globoff", "--max-time", "40", "--max-filesize", "5000000"], url)?;
+    serde_json::from_slice(&json).ok()
 }
 
 // ---------------------------------------------------------------- World Bank

@@ -2,22 +2,28 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod curl;
 mod data;
 mod handoff;
 mod icon;
 mod life;
 mod overlay;
 mod settings;
+mod single;
 mod sources;
+mod tray;
 mod ui;
+mod update;
 
 use std::sync::Arc;
 
 use eframe::egui;
 
 fn main() -> eframe::Result {
-    if std::env::args().any(|arg| arg == handoff::OVERLAY) {
-        return overlay::run();
+    let has = |flag| std::env::args().any(|arg| arg == flag);
+    let Some(instance) = single::claim(has(handoff::SWAP)) else { return Ok(()) };
+    if has(handoff::OVERLAY) {
+        return overlay::run(instance);
     }
     let place = handoff::Place::from_args();
     let window = egui::ViewportBuilder::default()
@@ -31,5 +37,5 @@ fn main() -> eframe::Result {
     };
     let options = eframe::NativeOptions { viewport, ..Default::default() };
     let section = place.map_or(0, |place| place.section);
-    eframe::run_native("Deadline", options, Box::new(|cc| Ok(Box::new(app::App::new(&cc.egui_ctx, section)))))
+    eframe::run_native("Deadline", options, Box::new(|cc| Ok(Box::new(app::App::new(&cc.egui_ctx, section, instance)))))
 }

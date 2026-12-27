@@ -16,6 +16,8 @@ use super::window::{self, Window};
 use crate::handoff::{self, Place};
 use crate::life::Stats;
 use crate::settings::Settings;
+use crate::single::Instance;
+use crate::tray::{Request, Tray};
 use crate::ui::theme::{self, MUTED, TEXT, semibold};
 use crate::ui::widgets::Baseline;
 
@@ -38,10 +40,11 @@ pub struct Pill {
     last_step: Instant,
     /// The main window, once asked for. It closes the pill when it's up.
     main: Option<Child>,
+    tray: Tray,
 }
 
 impl Pill {
-    pub fn new(cc: &eframe::CreationContext) -> Self {
+    pub fn new(cc: &eframe::CreationContext, instance: Instance) -> Self {
         theme::apply(&cc.egui_ctx);
         // egui gives borderless windows a square shadow, which also costs a row of pixels.
         if let Some(window) = cc.winit_window() {
@@ -56,6 +59,7 @@ impl Pill {
             grip: None,
             last_step: Instant::now(),
             main: None,
+            tray: Tray::new(&cc.egui_ctx, instance, true),
         }
     }
 
@@ -75,14 +79,17 @@ impl Pill {
         }
     }
 
-    fn open_main(&mut self, ui: &Ui) {
+    fn open_main(&mut self, ctx: &egui::Context) {
+        if self.main.as_mut().is_some_and(|main| !handoff::has_quit(main)) {
+            return;
+        }
         match handoff::start(false, Place::from_args()) {
             Ok(child) => {
                 window::let_in_front(child.id());
                 self.main = Some(child);
             }
             // Never leave a pill that can't be closed.
-            Err(_) => ui.ctx().send_viewport_cmd(ViewportCommand::Close),
+            Err(_) => ctx.send_viewport_cmd(ViewportCommand::Close),
         }
     }
 
@@ -113,6 +120,16 @@ impl Pill {
 impl eframe::App for Pill {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         [0.0; 4]
+    }
+
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        while let Some(request) = self.tray.next() {
+            match request {
+                Request::Open => self.open_main(ctx),
+                Request::Overlay => {}
+                Request::Quit => ctx.send_viewport_cmd(ViewportCommand::Close),
+            }
+        }
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
@@ -147,11 +164,8 @@ impl eframe::App for Pill {
         } else {
             message.paint(ui.painter(), rect.center() - message.size / 2.0);
         }
-        if self.main.as_mut().is_some_and(handoff::has_quit) {
-            self.main = None;
-        }
-        if ui.rect_contains_pointer(rect) && !held && close_button(ui, rect) && self.main.is_none() {
-            self.open_main(ui);
+        if ui.rect_contains_pointer(rect) && !held && close_button(ui, rect) {
+            self.open_main(ui.ctx());
         }
         if held {
             ui.ctx().set_cursor_icon(CursorIcon::Grabbing);

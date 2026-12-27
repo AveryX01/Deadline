@@ -15,14 +15,12 @@ pub use spring::Spring;
 pub use window::Window;
 
 use crate::icon;
+use crate::single::Instance;
 
 /// Also how the main window finds it.
 const TITLE: &str = "Deadline overlay";
 
-pub fn run() -> eframe::Result {
-    if Window::find().is_some() {
-        return Ok(());
-    }
+pub fn run(instance: Instance) -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_title(TITLE)
@@ -36,5 +34,5 @@ pub fn run() -> eframe::Result {
             .with_resizable(false),
         ..Default::default()
     };
-    eframe::run_native(TITLE, options, Box::new(|cc| Ok(Box::new(pill::Pill::new(cc)))))
+    eframe::run_native(TITLE, options, Box::new(|cc| Ok(Box::new(pill::Pill::new(cc, instance)))))
 }

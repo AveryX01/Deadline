@@ -5,7 +5,7 @@ use std::f32::consts::PI;
 use eframe::egui::Vec2;
 
 /// How long it takes to first catch up after a sudden move. Higher lags more.
-const CATCH_UP_SECS: f32 = 0.15;
+const CATCH_UP_SECS: f32 = 0.075;
 /// How far it shoots past the target, as a share of the distance. Above 0, below 1.
 const OVERSHOOT: f32 = 0.15;
 

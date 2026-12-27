@@ -2,6 +2,7 @@
 
 use std::io;
 use std::process::Child;
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use chrono::{Datelike, Local, NaiveDate, Timelike};
@@ -13,12 +14,15 @@ use crate::handoff::{self, Place};
 use crate::life::Stats;
 use crate::overlay::Window;
 use crate::settings::Settings;
+use crate::single::Instance;
+use crate::tray::{Request, Tray};
 use crate::ui::birthday::{self, Form};
 use crate::ui::customize::{self, Customize};
 use crate::ui::help::Help;
 use crate::ui::page::Page;
 use crate::ui::sections::{SECTIONS, View};
 use crate::ui::{consent, sidebar, theme};
+use crate::update;
 
 pub struct App {
     settings: Settings,
@@ -35,13 +39,21 @@ pub struct App {
     pill: Option<Child>,
     /// A pill that was open when this window started, to be closed.
     old_pill: Option<Window>,
+    /// Where this window was before any minimizing, so the pill can bring it back there.
+    place: Option<Place>,
+    minimized: bool,
+    /// Always there outside of tests.
+    tray: Option<Tray>,
+    update_check: Option<Receiver<String>>,
+    /// The tag of a release newer than this one.
+    new_version: Option<String>,
     opened: Instant,
 }
 
 impl App {
-    pub fn new(ctx: &egui::Context, section: usize) -> Self {
-        let page = Page::at(section);
-        Self { page, old_pill: Window::find(), ..Self::with_settings(ctx, Settings::load()) }
+    pub fn new(ctx: &egui::Context, section: usize, instance: Instance) -> Self {
+        let tray = Some(Tray::new(ctx, instance, false));
+        Self { page: Page::at(section), tray, old_pill: Window::find(), ..Self::with_settings(ctx, Settings::load()) }
     }
 
     pub fn with_settings(ctx: &egui::Context, settings: Settings) -> Self {
@@ -57,18 +69,26 @@ impl App {
             help: Help::default(),
             pill: None,
             old_pill: None,
+            place: None,
+            minimized: false,
+            tray: None,
+            update_check: None,
+            new_version: None,
             opened: Instant::now(),
         };
-        app.restart_feed(ctx);
+        app.go_online(ctx);
         app
     }
 
-    /// Goes online only if the user said yes; otherwise back to built-in figures.
-    fn restart_feed(&mut self, ctx: &egui::Context) {
+    /// Only if the user said yes; otherwise back to built-in figures.
+    fn go_online(&mut self, ctx: &egui::Context) {
         if self.settings.live_data == Some(true) {
             let ctx = ctx.clone();
-            self.feed = Feed::start(Local::now().year(), move || ctx.request_repaint());
+            let repaint = move || ctx.request_repaint();
+            self.update_check = Some(update::check(repaint.clone()));
+            self.feed = Feed::start(Local::now().year(), repaint);
         } else {
+            self.update_check = None;
             self.feed = Feed::off();
             self.data = WorldData::built_in();
         }
@@ -77,18 +97,22 @@ impl App {
     fn set_live_data(&mut self, ctx: &egui::Context, on: bool) {
         let result = self.settings.set_live_data(on);
         self.note_save(result);
-        self.restart_feed(ctx);
+        self.go_online(ctx);
     }
 
     fn note_save(&mut self, result: io::Result<()>) {
         self.error = result.err().map(|e| format!("Couldn't save Deadline.txt: {e}"));
     }
 
-    fn open_pill(&mut self, ctx: &egui::Context) {
+    fn open_pill(&mut self) {
         if self.pill.is_some() {
             return;
         }
-        match handoff::start(true, Place::of(ctx, self.page.active())) {
+        let mut place = self.place;
+        if let Some(place) = &mut place {
+            place.section = self.page.active();
+        }
+        match handoff::start(true, place) {
             Ok(child) => (self.pill, self.error) = (Some(child), None),
             Err(e) => self.error = Some(format!("Couldn't open the overlay: {e}")),
         }
@@ -113,6 +137,31 @@ impl App {
         ctx.request_repaint_after(Duration::from_millis(15));
     }
 
+    /// Minimizing opens the pill instead, once there's something for it to count.
+    fn watch_minimize(&mut self, ctx: &egui::Context) {
+        let was = self.minimized;
+        self.minimized = ctx.input(|i| i.viewport().minimized) == Some(true);
+        if !self.minimized {
+            self.place = Place::of(ctx, self.page.active());
+        } else if !was && self.settings.dob.is_some() {
+            self.open_pill();
+        }
+        // It didn't open, so come back and say why.
+        if self.minimized && self.settings.dob.is_some() && self.pill.is_none() {
+            bring_back(ctx);
+        }
+    }
+
+    fn answer_tray(&mut self, ctx: &egui::Context) {
+        while let Some(request) = self.tray.as_ref().and_then(Tray::next) {
+            match request {
+                Request::Open => bring_back(ctx),
+                Request::Overlay => self.open_pill(),
+                Request::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            }
+        }
+    }
+
     fn show_birthday(&mut self, ui: &mut egui::Ui) {
         let Some(form) = &mut self.form else { return };
         match birthday::show(ui, form, self.settings.dob.is_some()) {
@@ -133,6 +182,7 @@ impl App {
             live_data: self.settings.live_data == Some(true),
             status: self.feed.status(),
             error: self.error.as_deref(),
+            new_version: self.new_version.as_deref(),
         };
         match sidebar::show(ui, &state) {
             Some(sidebar::Action::Jump(section)) => {
@@ -143,7 +193,7 @@ impl App {
                 }
             }
             Some(sidebar::Action::LiveData(on)) => self.set_live_data(ui.ctx(), on),
-            Some(sidebar::Action::Overlay) => self.open_pill(ui.ctx()),
+            Some(sidebar::Action::Overlay) => self.open_pill(),
             Some(sidebar::Action::Customize) => {
                 self.customize.get_or_insert_with(|| Customize::new(&self.settings.overlay));
             }
@@ -189,10 +239,24 @@ impl App {
     }
 }
 
+fn bring_back(ctx: &egui::Context) {
+    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+}
+
 impl eframe::App for App {
+    /// Unlike `ui`, this also runs while minimized.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.answer_tray(ctx);
+        self.watch_minimize(ctx);
+        self.swap(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.swap(ui.ctx());
         self.feed.poll(&mut self.data);
+        if let Some(tag) = self.update_check.as_ref().and_then(|check| check.try_recv().ok()) {
+            self.new_version = Some(tag);
+        }
         theme::paint_background(ui, self.page.tint());
         match (self.settings.dob, self.settings.live_data) {
             (Some(dob), Some(_)) if self.form.is_none() => self.show_main(ui, dob),
