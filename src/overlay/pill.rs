@@ -10,11 +10,13 @@ use eframe::egui::{
 
 use winit::platform::windows::WindowExtWindows;
 
-use super::face::{self, PADDING, ROW};
+use super::face::{self, NOTE_WIDTH, Note, PADDING, ROW};
+use super::notes;
 use super::spring::Spring;
 use super::window::{self, Window};
 use crate::handoff::{self, Place};
 use crate::life::Stats;
+use crate::period::Mode;
 use crate::settings::Settings;
 use crate::single::Instance;
 use crate::tray::{Request, Tray};
@@ -29,6 +31,8 @@ const FROM_TOP: f32 = 28.0;
 const REFRESH: Duration = Duration::from_secs(5);
 /// The longest it can stay covered by other windows.
 const STAY_ON_TOP: Duration = Duration::from_secs(1);
+/// A ticked note stays this long, in case it was a slip. Clicking again undoes it.
+const UNDO: Duration = Duration::from_secs(3);
 
 pub struct Pill {
     settings: Settings,
@@ -43,6 +47,8 @@ pub struct Pill {
     /// The main window, once asked for. It closes the pill when it's up.
     main: Option<Child>,
     tray: Tray,
+    /// A note just ticked off, and when.
+    ticked: Option<(String, Instant)>,
 }
 
 impl Pill {
@@ -62,6 +68,7 @@ impl Pill {
             last_step: Instant::now(),
             main: None,
             tray: Tray::new(&cc.egui_ctx, instance, true),
+            ticked: None,
         }
     }
 
@@ -85,6 +92,8 @@ impl Pill {
         if self.main.as_mut().is_some_and(|main| !handoff::has_quit(main)) {
             return;
         }
+        // The main window reads the notes as it opens.
+        self.remove_ticked();
         match handoff::start(false, Place::from_args()) {
             Ok(child) => {
                 window::let_in_front(child.id());
@@ -92,6 +101,41 @@ impl Pill {
             }
             // Never leave a pill that can't be closed.
             Err(_) => ctx.send_viewport_cmd(ViewportCommand::Close),
+        }
+    }
+
+    fn remove_ticked(&mut self) {
+        let Some((note, _)) = self.ticked.take() else { return };
+        self.settings.reload();
+        let mut notes = self.settings.notes.clone();
+        if let Some(at) = notes.iter().position(|n| *n == note) {
+            notes.remove(at);
+            // If it can't be saved, the note is simply back next time.
+            let _ = self.settings.set_notes(notes);
+        }
+    }
+
+    /// The note whose turn it is, or the one just ticked off.
+    fn show_note(&mut self, ui: &Ui, pill: Rect) {
+        let turn = notes::current(&self.settings.notes, self.settings.note_secs);
+        let (text, opacity) = match (&self.ticked, turn) {
+            (Some((note, _)), _) => (note.clone(), 1.0),
+            (None, Some(turn)) => {
+                ui.ctx().request_repaint_after(turn.next_change);
+                (turn.note.to_owned(), turn.opacity)
+            }
+            (None, None) => return,
+        };
+        let corner = face::row_corner(pill, 0);
+        // Senses drags too, like the close button.
+        let circle = ui.interact(face::tick_area(corner), ui.scope_id().with("tick"), Sense::click_and_drag());
+        let circle = circle.on_hover_cursor(CursorIcon::PointingHand);
+        let (done, hovered) = (self.ticked.is_some(), circle.hovered());
+        let note = Note { text: &text, width: NOTE_WIDTH, opacity, done, hovered };
+        face::paint_note(ui, ui.painter(), corner, &note);
+        if circle.clicked() {
+            self.ticked = if done { None } else { Some((text, Instant::now())) };
+            ui.ctx().request_repaint();
         }
     }
 
@@ -134,10 +178,17 @@ impl eframe::App for Pill {
         }
     }
 
+    fn on_exit(&mut self) {
+        self.remove_ticked();
+    }
+
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         if self.checked.elapsed() >= REFRESH {
             self.checked = Instant::now();
-            self.settings = Settings::load();
+            self.settings.reload();
+        }
+        if self.ticked.as_ref().is_some_and(|(_, at)| at.elapsed() >= UNDO) {
+            self.remove_ticked();
         }
         if let Some(window) = self.window {
             window.never_take_focus();
@@ -145,14 +196,18 @@ impl eframe::App for Pill {
             window.clear_backing();
         }
         let now = Local::now().naive_local();
-        let left = self.settings.dob.map(|dob| Stats::new(dob, now).left);
-        let readouts = self.settings.overlay.clone();
+        let mode = self.settings.mode;
+        let left = self.settings.dob.map(|dob| Stats::within(mode, dob, now).left);
+        let readouts = self.settings.readouts().to_vec();
+        let notes = if mode == Mode::Life { &[] } else { self.settings.notes.as_slice() };
+        let above = usize::from(!notes.is_empty());
         let message = if left.is_some() { "Bonus time" } else { "No birthday set" };
         let message = Baseline::new(ui, &[(message, semibold(19.0), TEXT)]);
-        self.fit(ui, match &left {
-            Some(Some(left)) => face::size(ui, &readouts, left),
+        let size = match &left {
+            Some(Some(left)) => face::size(ui, notes, NOTE_WIDTH, &readouts, left),
             _ => vec2((message.size.x + SIDE * 2.0).ceil(), ROW + PADDING * 2.0),
-        });
+        };
+        self.fit(ui, size);
 
         let rect = Rect::from_min_size(pos2(0.0, 0.0), self.size);
         let body = ui.interact(rect, ui.scope_id().with("pill"), Sense::drag());
@@ -160,7 +215,10 @@ impl eframe::App for Pill {
         face::paint_body(ui.painter(), rect);
         if let Some(Some(left)) = &left {
             for (i, &readout) in readouts.iter().enumerate() {
-                face::paint_row(ui, ui.painter(), face::row_corner(rect, i), readout, left);
+                face::paint_row(ui, ui.painter(), face::row_corner(rect, above + i), readout, left);
+            }
+            if above > 0 {
+                self.show_note(ui, rect);
             }
             let into_second = f64::from(now.nanosecond() % 1_000_000_000) / 1e9;
             ui.ctx().request_repaint_after(face::next_change(&readouts, left, into_second));

@@ -12,5 +12,6 @@ pub mod sections;
 pub mod sidebar;
 pub mod theme;
 pub mod time_bar;
+pub mod time_table;
 pub mod wheel;
 pub mod widgets;

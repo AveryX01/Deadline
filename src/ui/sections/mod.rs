@@ -1,10 +1,11 @@
 //! The main page, one file per section. To add one, write its `show` and list
-//! it in `SECTIONS`; the side panel follows.
+//! it in `SECTIONS`; the side panel follows. A year or quarter only has one.
 
 mod ages;
 mod everyone;
 mod months;
 mod odds;
+mod period;
 mod right_now;
 mod time_left;
 mod your_time;
@@ -13,12 +14,15 @@ use eframe::egui::{Color32, Ui};
 
 use crate::data::WorldData;
 use crate::life::Stats;
+use crate::period::Mode;
 
 /// What a section gets to draw from.
 #[derive(Clone, Copy)]
 pub struct View<'a> {
     pub stats: &'a Stats,
     pub data: &'a WorldData,
+    /// "2027" or "Q1 2027". Empty for a life.
+    pub period: &'a str,
     /// Seconds since the app was opened.
     pub open_secs: f64,
     /// Runs from 0 to 1 each time the section comes into view.
@@ -37,6 +41,29 @@ pub struct Section {
     pub show: fn(&mut Ui, &View),
 }
 
+pub fn sections(mode: Mode) -> &'static [Section] {
+    match mode {
+        Mode::Life => &SECTIONS,
+        Mode::Year => &YEAR,
+        Mode::Quarter => &QUARTER,
+    }
+}
+
+const YEAR: [Section; 1] = [Section {
+    name: "Time left",
+    repaint_secs: None,
+    tint: Color32::from_rgb(40, 158, 120),
+    show: period::show,
+}];
+
+const QUARTER: [Section; 1] = [Section {
+    name: "Time left",
+    repaint_secs: None,
+    tint: Color32::from_rgb(222, 120, 40),
+    show: period::show,
+}];
+
+/// For a life.
 pub const SECTIONS: [Section; 7] = [
     Section {
         name: "Time left",

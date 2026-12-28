@@ -8,6 +8,7 @@ mod handoff;
 mod icon;
 mod life;
 mod overlay;
+mod period;
 mod settings;
 mod single;
 mod sources;

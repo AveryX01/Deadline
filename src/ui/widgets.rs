@@ -65,6 +65,16 @@ pub fn instant_tip(hovered: &Response, text: impl Into<String>) {
     }
 }
 
+/// A big bar filling up as time runs out. Also returns the filled part.
+pub fn progress_bar(ui: &mut Ui, used: f64, reveal: f32, tint: Color32) -> (Response, Rect) {
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
+    let mut filled = rect;
+    filled.set_width(rect.width() * used as f32 * reveal);
+    gradient::vertical(ui.painter(), rect, Color32::from_white_alpha(20), Color32::from_white_alpha(44));
+    gradient::horizontal(ui.painter(), filled, tint, ACCENT);
+    (response, filled)
+}
+
 /// Side-by-side facts, each a value with a caption under it.
 pub fn facts(ui: &mut Ui, facts: &[(String, String)]) {
     const GAP: f32 = 28.0;

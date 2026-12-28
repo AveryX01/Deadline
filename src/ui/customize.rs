@@ -5,33 +5,48 @@ use std::time::Duration;
 
 use chrono::{Local, Timelike};
 use eframe::egui::{
-    Align2, Color32, CursorIcon, Id, Key, LayerId, Order, Pos2, Rect, RichText, Role, Sense, Stroke, StrokeKind, Ui,
-    UiBuilder, Vec2, WidgetInfo, pos2, vec2,
+    Align, Align2, Color32, ComboBox, CursorIcon, Id, Key, LayerId, Layout, Margin, Order, Pos2, Rect, RichText, Role,
+    ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
 };
 
+use super::format::plural;
 use super::theme::{MUTED, SOFT, TEXT, light, regular};
 use super::widgets::{note, primary_button};
 use crate::life::{Left, Stats};
-use crate::overlay::face::{self, PADDING, ROW};
-use crate::overlay::readout::{ALL, Readout};
-use crate::overlay::{Spring, icons};
+use crate::overlay::face::{self, NOTE_WIDTH, Note, PADDING, ROW};
+use crate::overlay::notes::MOST;
+use crate::overlay::readout::{self, Readout};
+use crate::overlay::{self, Spring, icons};
+use crate::period::Mode;
+use crate::settings::{self, Settings};
 
 const COLUMN: f32 = 760.0;
 const LIST: f32 = 200.0;
 const GAP: f32 = 24.0;
-/// Room for every readout at once.
-const STAGE: f32 = ALL.len() as f32 * ROW + PADDING * 2.0 + 56.0;
+/// The notes with their captions, above the preview.
+const NOTES: f32 = 186.0;
+const EDITOR: f32 = 116.0;
 const TILE: f32 = 32.0;
 const TILE_STEP: f32 = 38.0;
 /// Title and note, captions, and the button.
 const REST: f32 = 88.0 + 26.0 + 62.0;
 
+/// Seconds each note can stay for.
+const TURNS: [u64; 6] = [30, 60, 300, 600, 1800, 3600];
+
 pub enum Action {
     Save(Vec<Readout>),
+    SaveNotes(Vec<String>),
+    SaveNoteSecs(u64),
     Done,
 }
 
 pub struct Customize {
+    mode: Mode,
+    /// The notes as they're being typed, one per line.
+    typed: String,
+    notes: Vec<String>,
+    note_secs: u64,
     shown: Vec<Readout>,
     saved: Vec<Readout>,
     moving: Option<Moving>,
@@ -46,14 +61,28 @@ struct Moving {
 }
 
 impl Customize {
-    pub fn new(shown: &[Readout]) -> Self {
-        Self { shown: shown.to_vec(), saved: shown.to_vec(), moving: None }
+    pub fn new(settings: &Settings) -> Self {
+        let shown = settings.readouts().to_vec();
+        Self {
+            mode: settings.mode,
+            typed: settings.notes.join("\n"),
+            notes: settings.notes.clone(),
+            note_secs: settings.note_secs,
+            saved: shown.clone(),
+            shown,
+            moving: None,
+        }
     }
 
     pub fn show(&mut self, ui: &mut Ui, stats: &Stats) -> Option<Action> {
         let window = ui.available_rect_before_wrap();
         let width = COLUMN.min(window.width() - 96.0);
-        let height = STAGE + REST;
+        let has_notes = self.mode != Mode::Life;
+        let notes_height = if has_notes { NOTES } else { 0.0 };
+        // Room for everything at once.
+        let rows = readout::choices(self.mode).len() + usize::from(has_notes);
+        let stage_height = rows as f32 * ROW + PADDING * 2.0 + if has_notes { 16.0 } else { 56.0 };
+        let height = notes_height + stage_height + REST;
         let top = window.top() + ((window.height() - height) / 2.0).max(24.0);
         let column = Rect::from_min_size(pos2(window.center().x - width / 2.0, top).round(), vec2(width, height));
         let mut done = false;
@@ -67,11 +96,18 @@ impl Customize {
             done |= primary_button(ui, "Done").clicked();
             return (done || ui.input(|i| i.key_pressed(Key::Escape))).then_some(Action::Done);
         };
-        note(ui, "Drag things in, out, or into a different order. You can also click to add or remove them.");
+        let mut save = None;
+        if has_notes {
+            note(ui, "Your notes take turns on the overlay, one at a time. Click a note's circle there to tick it off.");
+            let area = Rect::from_min_size(column.left_top() + vec2(0.0, 92.0), vec2(width, NOTES));
+            save = ui.scope_builder(UiBuilder::new().max_rect(area), |ui| self.notes(ui)).inner;
+        } else {
+            note(ui, "Drag things in, out, or into a different order. You can also click to add or remove them.");
+        }
 
-        let stage = Rect::from_min_size(column.left_top() + vec2(0.0, 114.0), vec2(width - LIST - GAP, STAGE));
+        let stage = Rect::from_min_size(column.left_top() + vec2(0.0, 114.0 + notes_height), vec2(width - LIST - GAP, stage_height));
         let list = Rect::from_min_max(pos2(stage.right() + GAP, stage.top()), pos2(column.right(), stage.bottom()));
-        for (area, caption) in [(stage, "Preview"), (list, "Not shown")] {
+        for (area, caption) in [(stage, if has_notes { "Preview, drag to rearrange" } else { "Preview" }), (list, "Not shown")] {
             let corner = area.left_top() - vec2(0.0, 8.0);
             ui.painter().text(corner, Align2::LEFT_BOTTOM, caption, regular(14.0), MUTED);
         }
@@ -79,8 +115,8 @@ impl Customize {
         ui.painter().rect(stage, 10.0, Color32::from_white_alpha(9), edge, StrokeKind::Inside);
 
         self.drag(ui, stage, left);
-        let body = Rect::from_center_size(stage.center(), face::size(ui, &self.shown, left));
-        self.preview(ui, body, left);
+        let body = Rect::from_center_size(stage.center(), face::size(ui, self.note_row(), note_width(stage), &self.shown, left));
+        self.preview(ui, body, note_width(stage), left);
         self.list(ui, list, left);
         self.paint_moving(ui, body, list, left);
 
@@ -94,16 +130,71 @@ impl Customize {
             self.saved.clone_from(&self.shown);
             return Some(Action::Save(self.shown.clone()));
         }
-        done.then_some(Action::Done)
+        save.or(done.then_some(Action::Done))
+    }
+
+    /// The editor, and how long each note stays.
+    fn notes(&mut self, ui: &mut Ui) -> Option<Action> {
+        let mut save = None;
+        ui.spacing_mut().item_spacing.y = 6.0;
+        ui.horizontal(|ui| {
+            note(ui, "Notes, one per line");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().button_padding = vec2(10.0, 3.0);
+                let picker = ComboBox::from_id_salt("note seconds").width(110.0).height(300.0).selected_text(duration(self.note_secs));
+                let picker = picker.show_ui(ui, |ui| {
+                    for secs in TURNS {
+                        if ui.selectable_value(&mut self.note_secs, secs, duration(secs)).changed() {
+                            save = Some(Action::SaveNoteSecs(secs));
+                        }
+                    }
+                });
+                picker.response.widget_info(|| WidgetInfo::labeled(Role::ComboBox, true, "Switch notes every"));
+                note(ui, "Switch every");
+            });
+        });
+        ScrollArea::vertical().id_salt("notes").max_height(EDITOR).min_scrolled_height(EDITOR).show(ui, |ui| {
+            let hint = RichText::new("Book the licence test\nGym after work on Monday\nSend one page of the draft").font(regular(15.0));
+            let editor = TextEdit::multiline(&mut self.typed)
+                .hint_text(hint)
+                .font(regular(15.0))
+                .desired_rows(5)
+                .desired_width(f32::INFINITY)
+                .margin(Margin::symmetric(12, 7));
+            let editor = ui.add_sized([ui.available_width(), EDITOR], editor);
+            editor.widget_info(|| WidgetInfo::labeled(Role::MultilineTextInput, true, "Notes"));
+        });
+        note(ui, if self.notes.len() > MOST {
+            "The first 5 take turns. The rest wait until you tick one off."
+        } else {
+            "Write the next step, not the goal: “Book the licence test”, not “Get my licence”."
+        });
+        let notes = settings::notes_from(&self.typed);
+        if save.is_none() && notes != self.notes {
+            self.notes.clone_from(&notes);
+            save = Some(Action::SaveNotes(notes));
+        }
+        save
+    }
+
+    /// The notes sharing the overlay's first row, if this mode has them.
+    fn note_row(&self) -> &[String] {
+        if self.mode == Mode::Life { &[] } else { &self.notes }
+    }
+
+    /// Where a readout goes, below the note if there is one.
+    fn corner(&self, body: Rect, i: usize) -> Pos2 {
+        face::row_corner(body, i + usize::from(!self.note_row().is_empty()))
     }
 
     fn next_change(&self, left: &Left) -> Duration {
         let into_second = f64::from(Local::now().nanosecond() % 1_000_000_000) / 1e9;
-        face::next_change(&self.shown, left, into_second)
+        let readouts = face::next_change(&self.shown, left, into_second);
+        overlay::notes::current(self.note_row(), self.note_secs).map_or(readouts, |turn| readouts.min(turn.next_change))
     }
 
     fn hidden(&self) -> impl Iterator<Item = Readout> {
-        ALL.into_iter().filter(|readout| !self.shown.contains(readout))
+        readout::choices(self.mode).iter().copied().filter(|readout| !self.shown.contains(readout))
     }
 
     fn is_moving(&self, readout: Readout) -> bool {
@@ -129,19 +220,25 @@ impl Customize {
         }
         self.shown.retain(|&r| r != readout);
         if over {
-            let height = face::size(ui, &self.shown, left).y + ROW;
-            let row = (mouse.y - (stage.center().y - height / 2.0) - PADDING) / ROW;
+            let mut size = face::size(ui, self.note_row(), note_width(stage), &self.shown, left);
+            size.y += ROW;
+            let first = self.corner(Rect::from_center_size(stage.center(), size), 0);
+            let row = (mouse.y - first.y) / ROW;
             self.shown.insert((row.max(0.0) as usize).min(self.shown.len()), readout);
         }
     }
 
-    fn preview(&mut self, ui: &Ui, body: Rect, left: &Left) {
+    fn preview(&mut self, ui: &Ui, body: Rect, note_width: f32, left: &Left) {
         let ease = |name: &str, value: f32| ui.ctx().animate_value_with_time(Id::unique(("overlay", name)), value, 0.15);
         let eased = vec2(ease("width", body.width()), ease("height", body.height()));
         face::paint_body(ui.painter(), Rect::from_center_size(body.center(), eased));
 
+        if let Some(turn) = overlay::notes::current(self.note_row(), self.note_secs) {
+            let note = Note { text: turn.note, width: note_width, opacity: turn.opacity, done: false, hovered: false };
+            face::paint_note(ui, ui.painter(), face::row_corner(body, 0), &note);
+        }
         for (i, readout) in self.shown.clone().into_iter().enumerate() {
-            let corner = face::row_corner(body, i);
+            let corner = self.corner(body, i);
             let row = Rect::from_min_size(corner, vec2(body.width(), ROW));
             let y = ui.ctx().animate_value_with_time(Id::unique((readout, "row")), corner.y, 0.15);
             if self.is_moving(readout) {
@@ -206,7 +303,7 @@ impl Customize {
 
     fn paint_moving(&mut self, ui: &Ui, body: Rect, list: Rect, left: &Left) {
         let home = |readout| match self.shown.iter().position(|&r| r == readout) {
-            Some(row) => face::row_corner(body, row),
+            Some(row) => self.corner(body, row),
             None => tile_corner(list, self.hidden().position(|r| r == readout).unwrap_or(0)),
         };
         let Some(moving) = &self.moving else { return };
@@ -235,8 +332,22 @@ impl Moving {
     }
 }
 
+/// As on the overlay, or less if the preview would stick out of a small window.
+fn note_width(stage: Rect) -> f32 {
+    NOTE_WIDTH.min(stage.width() - face::AROUND - 24.0)
+}
+
 fn tile_corner(list: Rect, i: usize) -> Pos2 {
     pos2(list.left(), list.top() + i as f32 * TILE_STEP)
+}
+
+/// 600 -> "10 minutes"
+fn duration(secs: u64) -> String {
+    match secs {
+        3600 => "1 hour".into(),
+        60.. if secs % 60 == 0 => plural(secs as i64 / 60, "minute"),
+        _ => plural(secs as i64, "second"),
+    }
 }
 
 /// "waking hours" -> "Waking hours"

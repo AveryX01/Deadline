@@ -20,7 +20,7 @@ use crate::ui::birthday::{self, Form};
 use crate::ui::customize::{self, Customize};
 use crate::ui::help::Help;
 use crate::ui::page::Page;
-use crate::ui::sections::{SECTIONS, View};
+use crate::ui::sections::View;
 use crate::ui::{consent, sidebar, theme};
 use crate::update;
 
@@ -53,18 +53,20 @@ pub struct App {
 impl App {
     pub fn new(ctx: &egui::Context, section: usize, instance: Instance) -> Self {
         let tray = Some(Tray::new(ctx, instance, false));
-        Self { page: Page::at(section), tray, old_pill: Window::find(), ..Self::with_settings(ctx, Settings::load()) }
+        let settings = Settings::load();
+        let page = Page::at(settings.mode, section);
+        Self { page, tray, old_pill: Window::find(), ..Self::with_settings(ctx, settings) }
     }
 
     pub fn with_settings(ctx: &egui::Context, settings: Settings) -> Self {
         theme::apply(ctx);
         let mut app = Self {
             form: settings.dob.is_none().then(Form::default),
+            page: Page::at(settings.mode, 0),
             settings,
             error: None,
             data: WorldData::built_in(),
             feed: Feed::off(),
-            page: Page::default(),
             customize: None,
             help: Help::default(),
             pill: None,
@@ -169,7 +171,7 @@ impl App {
                 let result = self.settings.set_dob(dob);
                 self.note_save(result);
                 self.form = None;
-                self.page = Page::default();
+                self.page = Page::at(self.settings.mode, 0);
             }
             Some(birthday::Action::Cancel) => self.form = None,
             None => {}
@@ -178,6 +180,7 @@ impl App {
 
     fn show_main(&mut self, ui: &mut egui::Ui, dob: NaiveDate) {
         let state = sidebar::State {
+            mode: self.settings.mode,
             active: self.customize.is_none().then(|| self.page.active()),
             live_data: self.settings.live_data == Some(true),
             status: self.feed.status(),
@@ -187,25 +190,36 @@ impl App {
         match sidebar::show(ui, &state) {
             Some(sidebar::Action::Jump(section)) => {
                 if self.customize.take().is_some() {
-                    self.page = Page::at(section);
+                    self.page = Page::at(self.settings.mode, section);
                 } else {
                     self.page.go_to(section, ui.input(|i| i.time));
+                }
+            }
+            Some(sidebar::Action::Mode(mode)) => {
+                let result = self.settings.set_mode(mode);
+                self.note_save(result);
+                self.page = Page::at(mode, 0);
+                if self.customize.is_some() {
+                    self.customize = Some(Customize::new(&self.settings));
                 }
             }
             Some(sidebar::Action::LiveData(on)) => self.set_live_data(ui.ctx(), on),
             Some(sidebar::Action::Overlay) => self.open_pill(),
             Some(sidebar::Action::Customize) => {
-                self.customize.get_or_insert_with(|| Customize::new(&self.settings.overlay));
+                self.customize.get_or_insert_with(|| Customize::new(&self.settings));
             }
             Some(sidebar::Action::ChangeBirthday) => self.form = Some(Form::from_date(dob)),
             None => {}
         }
 
         let now = Local::now().naive_local();
-        let stats = Stats::new(dob, now);
+        let mode = self.settings.mode;
+        let stats = Stats::within(mode, dob, now);
+        let period = mode.title(now.date());
         let view = View {
             stats: &stats,
             data: &self.data,
+            period: &period,
             open_secs: self.opened.elapsed().as_secs_f64(),
             reveal: 0.0,
             tint: self.page.tint(),
@@ -221,12 +235,20 @@ impl App {
         });
         match action {
             Some(customize::Action::Save(overlay)) => {
-                let result = self.settings.set_overlay(overlay);
+                let result = self.settings.set_readouts(overlay);
+                self.note_save(result);
+            }
+            Some(customize::Action::SaveNotes(notes)) => {
+                let result = self.settings.set_notes(notes);
+                self.note_save(result);
+            }
+            Some(customize::Action::SaveNoteSecs(secs)) => {
+                let result = self.settings.set_note_secs(secs);
                 self.note_save(result);
             }
             Some(customize::Action::Done) => {
                 self.customize = None;
-                self.page = Page::at(self.page.active());
+                self.page = Page::at(mode, self.page.active());
             }
             None => {}
         }
@@ -234,7 +256,7 @@ impl App {
         // Sleep until the next second, or sooner if the visible section moves faster.
         let to_second = 1.0 - f64::from(now.nanosecond() % 1_000_000_000) / 1e9;
         let focused = ui.input(|i| i.focused);
-        let wait = SECTIONS[self.page.active()].repaint_secs.filter(|_| focused).unwrap_or(1.0).min(to_second + 0.005);
+        let wait = self.page.repaint_secs().filter(|_| focused).unwrap_or(1.0).min(to_second + 0.005);
         ui.ctx().request_repaint_after(Duration::from_secs_f64(wait));
     }
 }

@@ -1,12 +1,15 @@
 //! Life estimates from a date of birth, using North American averages.
 //! Keep `sources.rs` in step with the numbers here: it's what the "?" shows.
 
-use chrono::{Months, NaiveDate, NaiveDateTime, NaiveTime};
+use chrono::{Datelike, Months, NaiveDate, NaiveDateTime, NaiveTime};
+
+use crate::period::Mode;
 
 /// Between the US (79.3) and Canadian (82.2) life expectancy at birth.
 pub const LIFESPAN_YEARS: u32 = 80;
 
-const YEAR_SECS: f64 = 365.25 * 86_400.0;
+pub const HOURS_PER_YEAR: f64 = 365.25 * 24.0;
+const YEAR_SECS: f64 = HOURS_PER_YEAR * 3600.0;
 
 /// Resting pulse as (age, beats per minute), straight lines in between.
 /// The adult value is the midpoint of women (74) and men (71).
@@ -71,6 +74,7 @@ impl TimeUse {
     }
 }
 
+/// About a whole life, or only the current year or quarter.
 pub struct Stats {
     pub heartbeats: f64,
     /// Current pulse, in beats per second.
@@ -78,19 +82,22 @@ pub struct Stats {
     /// In years.
     pub age: f64,
     pub spent: TimeUse,
-    /// Fraction of the lifespan used, 0 to 1.
+    /// Fraction of the time used, 0 to 1.
     pub used: f64,
     /// `None` once past the assumed lifespan.
     pub left: Option<Left>,
 }
 
 pub struct Left {
+    /// What this is left of.
+    pub of: Mode,
     pub years: u32,
     pub days: i64,
     /// Seconds left in the last partial day.
     pub secs: i64,
     /// All of it, in seconds.
     pub total_secs: i64,
+    pub weekends: i64,
     pub heartbeats: f64,
     /// Current pulse, in beats per second.
     pub beat_rate: f64,
@@ -109,10 +116,12 @@ impl Stats {
             let whole = (0..=LIFESPAN_YEARS).rev().find(|&y| add_years(now, y) <= end).unwrap_or(0);
             let rest = end - add_years(now, whole);
             Left {
+                of: Mode::Life,
                 years: whole,
                 days: rest.num_days(),
                 secs: rest.num_seconds() % 86_400,
                 total_secs: (end - now).num_seconds(),
+                weekends: weekends(now, end),
                 heartbeats: heartbeats(lifespan) - heartbeats(age),
                 beat_rate: pulse(age) / 60.0,
                 ahead: TimeUse::between(age, lifespan),
@@ -128,6 +137,40 @@ impl Stats {
             left,
         }
     }
+
+    /// Only counts the year or quarter that `now` is in, unless `mode` is a life.
+    pub fn within(mode: Mode, dob: NaiveDate, now: NaiveDateTime) -> Self {
+        let Some(span) = mode.span(now.date()) else { return Self::new(dob, now) };
+        let born = dob.and_time(NaiveTime::MIN);
+        let age_at = |t: NaiveDateTime| ((t - born).as_seconds_f64() / YEAR_SECS).max(0.0);
+        let (start, age, end) = (age_at(span.start), age_at(now), age_at(span.end));
+        let rest = span.end - now;
+        Self {
+            heartbeats: heartbeats(age) - heartbeats(start),
+            beat_rate: pulse(age) / 60.0,
+            age,
+            spent: TimeUse::between(start, age),
+            used: (now - span.start).as_seconds_f64() / (span.end - span.start).as_seconds_f64(),
+            left: Some(Left {
+                of: mode,
+                years: 0,
+                days: rest.num_days(),
+                secs: rest.num_seconds() % 86_400,
+                total_secs: rest.num_seconds(),
+                weekends: weekends(now, span.end),
+                heartbeats: heartbeats(end) - heartbeats(age),
+                beat_rate: pulse(age) / 60.0,
+                ahead: TimeUse::between(age, end),
+            }),
+        }
+    }
+}
+
+/// Counts Saturdays, including today but not the last day.
+fn weekends(now: NaiveDateTime, end: NaiveDateTime) -> i64 {
+    // Day 1 was a Monday, so Saturdays are 6, 13, 20...
+    let before = |t: NaiveDateTime| i64::from(t.date().num_days_from_ce()).div_euclid(7);
+    before(end) - before(now)
 }
 
 /// Feb 29 falls back to Feb 28 in common years.
@@ -192,6 +235,29 @@ mod tests {
         // Ages 25 to 35: 16.1 waking hours, 3.5 of every 15.2 free.
         let free = TimeUse::between(25.0, 35.0).free;
         assert!((free - 10.0 * 16.1 / 24.0 * 3.5 / 15.2).abs() < 1e-9);
+    }
+
+    #[test]
+    fn within_a_quarter() {
+        let noon = |y, m, d| date(y, m, d).and_hms_opt(12, 0, 0).unwrap();
+        // The last three and a half days of a 92-day quarter.
+        let s = Stats::within(Mode::Quarter, date(2000, 6, 15), noon(2026, 12, 28));
+        let left = s.left.unwrap();
+        assert_eq!((left.days, left.secs, left.weekends), (3, 43_200, 0));
+        assert!((s.used - 88.5 / 92.0).abs() < 1e-9);
+        let days = |time: &TimeUse| (time.asleep + time.awake()) * 365.25;
+        assert!((days(&s.spent) - 88.5).abs() < 1e-6 && (days(&left.ahead) - 3.5).abs() < 1e-6);
+        // Born part way through: only what they lived counts as spent.
+        let born = Stats::within(Mode::Year, date(2026, 12, 18), noon(2026, 12, 28));
+        assert!((days(&born.spent) - 10.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn counts_weekends() {
+        let day = |d| date(2027, 1, d).and_hms_opt(9, 0, 0).unwrap();
+        // The 2nd, 9th, 16th, 23rd and 30th are Saturdays.
+        assert_eq!([1, 2, 3, 9, 30].map(|from| weekends(day(from), day(31))), [5, 5, 4, 4, 1]);
+        assert_eq!(weekends(day(1), day(2)), 0);
     }
 
     #[test]

@@ -1,12 +1,14 @@
 //! The things the overlay can count down. To add one, list it in `ALL`, then
 //! fill in the matches here and draw it in `icons`.
 
-use crate::life::Left;
+use crate::life::{HOURS_PER_YEAR, Left};
+use crate::period::Mode;
 use crate::ui::format::group_digits;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum Readout {
     Seconds,
+    Minutes,
     Hours,
     Heartbeats,
     Days,
@@ -18,17 +20,29 @@ pub enum Readout {
 
 use Readout::*;
 
-pub const ALL: [Readout; 8] = [Seconds, Hours, Heartbeats, Days, Weekends, Birthdays, WakingHours, FreeHours];
+pub const ALL: [Readout; 9] = [Seconds, Minutes, Hours, Heartbeats, Days, Weekends, Birthdays, WakingHours, FreeHours];
+
+/// The ones that make sense for a mode.
+pub fn choices(mode: Mode) -> &'static [Readout] {
+    match mode {
+        Mode::Life => &ALL,
+        Mode::Year | Mode::Quarter => &[FreeHours, WakingHours, Hours, Minutes, Seconds, Days, Weekends],
+    }
+}
 
 /// Shown until the user picks their own.
-pub const DEFAULT: Readout = Seconds;
-
-const HOURS_PER_YEAR: f64 = 365.25 * 24.0;
+pub fn default(mode: Mode) -> Readout {
+    match mode {
+        Mode::Life => Seconds,
+        Mode::Year | Mode::Quarter => FreeHours,
+    }
+}
 
 impl Readout {
     /// What it counts. Also its name in Deadline.txt.
     pub fn unit(self) -> &'static str {
         match self {
+            Minutes => "minutes",
             Hours => "hours",
             Heartbeats => "heartbeats",
             Days => "days",
@@ -42,10 +56,11 @@ impl Readout {
 
     pub fn value(self, left: &Left) -> String {
         let count = match self {
+            Minutes => left.total_secs / 60,
             Hours => left.total_secs / 3600,
             Heartbeats => left.heartbeats as i64,
             Days => left.total_secs / 86_400,
-            Weekends => left.total_secs / (7 * 86_400),
+            Weekends => left.weekends,
             // Counts the last one, which is also the deadline.
             Birthdays => i64::from(left.years) + i64::from(left.days > 0 || left.secs > 0),
             WakingHours => (left.ahead.awake() * HOURS_PER_YEAR) as i64,
@@ -93,8 +108,8 @@ mod tests {
         // Two weeks and an hour before the 80th birthday.
         let now = date(2030, 5, 31).and_hms_opt(23, 0, 0).unwrap();
         let left = Stats::new(date(1950, 6, 15), now).left.unwrap();
-        let values = [Hours, Days, Weekends, Birthdays, Seconds].map(|r| r.value(&left));
-        assert_eq!(values, ["337", "14", "2", "1", "1,213,200"]);
+        let values = [Minutes, Hours, Days, Weekends, Birthdays, Seconds].map(|r| r.value(&left));
+        assert_eq!(values, ["20,220", "337", "14", "2", "1", "1,213,200"]);
         // 337 hours at 72.5 bpm.
         assert!((left.heartbeats - 337.0 * 60.0 * 72.5).abs() < 1.0, "{}", left.heartbeats);
     }

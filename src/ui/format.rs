@@ -37,6 +37,11 @@ pub fn percent_fine(part: f64) -> String {
     format!("{:.1}%", part * 100.0)
 }
 
+/// One decimal, rounded down so it only says 100% once it's over.
+pub fn percent_gone(part: f64) -> String {
+    format!("{:.1}%", (part * 1000.0).floor() / 10.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -49,5 +54,6 @@ mod tests {
         assert_eq!(people(4_123_456_789.0), "4.1 billion");
         assert_eq!(people(120_400_000.0), "120 million");
         assert_eq!(plural(1, "day"), "1 day");
+        assert_eq!((percent_gone(0.2619), percent_gone(0.9999)), ("26.1%".into(), "99.9%".into()));
     }
 }

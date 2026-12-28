@@ -27,8 +27,9 @@ pub fn paint(painter: &Painter, readout: Readout, center: Pos2, left: &Left) {
     let secs = left.total_secs;
     match readout {
         Readout::Heartbeats => heart(painter, center, beat(left)),
-        Readout::Hours => {
-            let color = Color32::from_rgb(92, 160, 245);
+        Readout::Hours | Readout::Minutes => {
+            let hours = readout == Readout::Hours;
+            let color = if hours { Color32::from_rgb(92, 160, 245) } else { Color32::from_rgb(70, 200, 215) };
             painter.circle_stroke(center, 7.0, line(color));
             painter.line_segment([center, at(0.0, -4.5)], line(color));
             painter.line_segment([center, at(3.0, 1.8)], line(color));

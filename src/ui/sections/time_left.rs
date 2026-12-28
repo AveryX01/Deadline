@@ -1,13 +1,13 @@
 //! The countdown, and all of life as two bars.
 
-use eframe::egui::{Color32, RichText, Sense, Ui, vec2};
+use eframe::egui::{RichText, Ui};
 
 use super::View;
 use crate::life::LIFESPAN_YEARS;
 use crate::ui::format::{percent_fine, plural};
-use crate::ui::theme::{ACCENT, SOFT, TEXT, light, regular};
-use crate::ui::widgets::{instant_tip, mixed, note};
-use crate::ui::{gradient, time_bar};
+use crate::ui::theme::{SOFT, TEXT, light, regular};
+use crate::ui::widgets::{instant_tip, mixed, note, progress_bar};
+use crate::ui::time_bar;
 
 pub fn show(ui: &mut Ui, view: &View) {
     match &view.stats.left {
@@ -37,11 +37,7 @@ pub fn show(ui: &mut Ui, view: &View) {
 
 fn life_bar(ui: &mut Ui, view: &View) {
     let used = view.stats.used;
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
-    let mut filled = rect;
-    filled.set_width(rect.width() * used as f32 * view.reveal);
-    gradient::vertical(ui.painter(), rect, Color32::from_white_alpha(20), Color32::from_white_alpha(44));
-    gradient::horizontal(ui.painter(), filled, view.tint, ACCENT);
+    let (response, filled) = progress_bar(ui, used, view.reveal, view.tint);
     if let Some(at) = response.hover_pos() {
         let years = f64::from(LIFESPAN_YEARS);
         let text = if at.x < filled.right() {

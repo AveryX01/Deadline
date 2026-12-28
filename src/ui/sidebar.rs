@@ -1,20 +1,22 @@
-//! The left panel: which section you're on, and settings at the bottom.
+//! The left panel: the mode switch, which section you're on, and settings at the bottom.
 
 use eframe::egui::{
-    Align2, Checkbox, CursorIcon, Frame, Margin, Panel, Rect, RichText, Role, Sense, Ui, WidgetInfo,
+    Align2, Checkbox, Color32, CursorIcon, Frame, Margin, Panel, Rect, RichText, Role, Sense, Ui, WidgetInfo,
     pos2, vec2,
 };
 
-use super::sections::SECTIONS;
+use super::sections::sections;
 use super::theme::{ACCENT, ERROR, LINK, MUTED, SIDEBAR, SOFT, TEXT, regular, semibold};
 use super::widgets::{note, quiet_button, secondary_button};
 use crate::data::live::Status;
+use crate::period::Mode;
 use crate::update;
 
 const WIDTH: f32 = 216.0;
 const ROW: f32 = 38.0;
 
 pub struct State<'a> {
+    pub mode: Mode,
     /// `None` while customizing the overlay instead.
     pub active: Option<usize>,
     pub live_data: bool,
@@ -25,6 +27,7 @@ pub struct State<'a> {
 
 pub enum Action {
     Jump(usize),
+    Mode(Mode),
     LiveData(bool),
     ChangeBirthday,
     /// Swap to the floating pill.
@@ -53,19 +56,49 @@ pub fn show(ui: &mut Ui, state: &State) -> Option<Action> {
                 ui.hyperlink_to(link, update::page(tag));
             });
         }
-        ui.add_space(24.0);
-        if let Some(section) = nav(ui, state.active) {
+        ui.add_space(14.0);
+        if let Some(mode) = mode_switch(ui, state.mode) {
+            action = Some(Action::Mode(mode));
+        }
+        ui.add_space(16.0);
+        if let Some(section) = nav(ui, state) {
             action = Some(Action::Jump(section));
         }
     });
     action
 }
 
-fn nav(ui: &mut Ui, active: Option<usize>) -> Option<usize> {
+/// Life, Year and Quarter side by side.
+fn mode_switch(ui: &mut Ui, active: Mode) -> Option<Mode> {
+    let mut clicked = None;
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+    let track = row.with_min_x(row.left() + 24.0);
+    ui.painter().rect_filled(track, 8.0, Color32::from_white_alpha(14));
+    let width = track.width() / Mode::ALL.len() as f32;
+    for (i, mode) in Mode::ALL.into_iter().enumerate() {
+        let cell = Rect::from_min_size(track.min + vec2(i as f32 * width, 0.0), vec2(width, track.height()));
+        let response = ui.interact(cell, ui.scope_id().with(mode.name()), Sense::click());
+        response.widget_info(|| WidgetInfo::selected(Role::Button, true, mode == active, mode.name()));
+        let (font, color) = if mode == active {
+            ui.painter().rect_filled(cell.shrink(3.0), 6.0, Color32::from_white_alpha(36));
+            (semibold(13.0), TEXT)
+        } else {
+            (regular(13.0), if response.hovered() { SOFT } else { MUTED })
+        };
+        ui.painter().text(cell.center(), Align2::CENTER_CENTER, mode.name(), font, color);
+        if response.on_hover_cursor(CursorIcon::PointingHand).clicked() && mode != active {
+            clicked = Some(mode);
+        }
+    }
+    clicked
+}
+
+fn nav(ui: &mut Ui, state: &State) -> Option<usize> {
+    let active = state.active;
     let mut clicked = None;
     ui.spacing_mut().item_spacing.y = 0.0;
     let top = ui.cursor().top();
-    for (i, section) in SECTIONS.iter().enumerate() {
+    for (i, section) in sections(state.mode).iter().enumerate() {
         let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
         response.widget_info(|| WidgetInfo::selected(Role::Button, true, Some(i) == active, section.name));
         let color = if Some(i) == active {

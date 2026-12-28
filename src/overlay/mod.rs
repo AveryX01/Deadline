@@ -2,6 +2,7 @@
 
 pub mod face;
 pub mod icons;
+pub mod notes;
 mod pill;
 pub mod readout;
 mod spring;
