@@ -27,6 +27,8 @@ const SIDE: f32 = 32.0;
 const FROM_TOP: f32 = 28.0;
 /// How often it checks the settings file and the clock.
 const REFRESH: Duration = Duration::from_secs(5);
+/// The longest it can stay covered by other windows.
+const STAY_ON_TOP: Duration = Duration::from_secs(1);
 
 pub struct Pill {
     settings: Settings,
@@ -139,6 +141,7 @@ impl eframe::App for Pill {
         }
         if let Some(window) = self.window {
             window.never_take_focus();
+            window.stay_on_top();
             window.clear_backing();
         }
         let now = Local::now().naive_local();
@@ -171,7 +174,7 @@ impl eframe::App for Pill {
             ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
         }
         self.drag(ui, held);
-        ui.ctx().request_repaint_after(REFRESH);
+        ui.ctx().request_repaint_after(STAY_ON_TOP);
     }
 }
 

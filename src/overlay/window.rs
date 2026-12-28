@@ -12,9 +12,9 @@ use windows::Win32::Graphics::Gdi::{
     MonitorFromPoint, ReleaseDC,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, FindWindowW, GWL_EXSTYLE, GetClientRect, GetCursorPos, GetWindowLongPtrW,
-    IsWindowVisible, PostMessageW, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos,
-    WM_CLOSE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    AllowSetForegroundWindow, FindWindowW, GW_HWNDPREV, GWL_EXSTYLE, GetClientRect, GetCursorPos, GetWindow,
+    GetWindowLongPtrW, HWND_TOPMOST, IsWindowVisible, PostMessageW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, WM_CLOSE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 use windows::core::HSTRING;
 
@@ -64,6 +64,29 @@ impl Window {
         }
     }
 
+    /// Windows sometimes drops the pill behind normal windows while still calling it
+    /// "always on top", and leaves it there. This puts it back.
+    pub fn stay_on_top(self) {
+        if self.is_buried() {
+            // Failing only means it stays covered until the next try.
+            let _ = unsafe {
+                SetWindowPos(self.0, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE)
+            };
+        }
+    }
+
+    /// Whether a normal window is in front. Others that are always on top may be,
+    /// or the pill would keep fighting them for the top spot.
+    fn is_buried(self) -> bool {
+        let in_front = |window: &Self| unsafe { GetWindow(window.0, GW_HWNDPREV) }.ok().map(Self);
+        std::iter::successors(in_front(&self), in_front).any(|window| window.is_visible() && !window.is_topmost())
+    }
+
+    fn is_topmost(self) -> bool {
+        let style = unsafe { GetWindowLongPtrW(self.0, GWL_EXSTYLE) };
+        style & WS_EX_TOPMOST.0 as isize != 0
+    }
+
     pub fn move_to(self, position: Vec2) {
         let (x, y) = (position.x.round() as i32, position.y.round() as i32);
         // Failing only means the pill skips a frame of movement.
@@ -100,4 +123,29 @@ pub fn screen() -> Rect {
     }
     let RECT { left, top, right, bottom } = info.rcWork;
     Rect::from_min_max(pos2(left as f32, top as f32), pos2(right as f32, bottom as f32))
+}
+
+#[cfg(test)]
+mod tests {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, HWND_BOTTOM, WINDOW_EX_STYLE, WS_POPUP,
+    };
+    use windows::core::w;
+
+    use super::*;
+
+    #[test]
+    fn comes_back_on_top() {
+        // Never shown, but Windows still gives it a place in the stack.
+        let handle = unsafe {
+            CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!(""), WS_POPUP, 0, 0, 1, 1, None, None, None, None)
+        };
+        let window = Window(handle.unwrap());
+        let flags = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE;
+        unsafe { SetWindowPos(window.0, Some(HWND_BOTTOM), 0, 0, 0, 0, flags) }.unwrap();
+        assert!(window.is_buried());
+        window.stay_on_top();
+        assert!(window.is_topmost() && !window.is_buried());
+        unsafe { DestroyWindow(window.0) }.unwrap();
+    }
 }
